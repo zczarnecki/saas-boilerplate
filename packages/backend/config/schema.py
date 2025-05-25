@@ -6,6 +6,7 @@ from apps.notifications import schema as notifications_schema
 from apps.users import schema as users_schema
 from apps.integrations import schema as integrations_schema
 from apps.multitenancy import schema as multitenancy_schema
+from apps.llm_chat import schema as llm_chat_schema # Added import for llm_chat schema
 from common.graphql.utils import graphql_query, graphql_mutation, graphql_subscription
 
 schema = graphene.Schema(
@@ -16,6 +17,7 @@ schema = graphene.Schema(
             users_schema.Query,
             finances_schema.Query,
             multitenancy_schema.Query,
+            llm_chat_schema.Query, # Added llm_chat_schema.Query
         ]
     ),
     mutation=graphql_mutation(
@@ -30,6 +32,7 @@ schema = graphene.Schema(
             integrations_schema.Mutation,
             multitenancy_schema.Mutation,
             multitenancy_schema.TenantOwnerMutation,
+            llm_chat_schema.Mutation, # Added llm_chat_schema.Mutation
         ]
     ),
     subscription=graphql_subscription(([notifications_schema.Subscription])),
