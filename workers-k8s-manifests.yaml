@@ -1,0 +1,136 @@
+# Kubernetes Manifests for Worker Services (CronJobs, etc.)
+
+# --- CronJob for SynchronizeContentfulContent Worker ---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: sync-contentful-cronjob
+  labels:
+    app: contentful-sync-worker
+    tier: backend-jobs
+spec:
+  # Schedule to run every 5 minutes.
+  # Format: "minute hour day-of-month month day-of-week"
+  schedule: "*/5 * * * *"
+
+  # Concurrency policy:
+  # - Allow: Allows multiple concurrent jobs to be created by the CronJob.
+  # - Forbid: Forbids concurrent runs; if it's time for a new job and the previous one hasn't finished, the new job is skipped.
+  # - Replace: Cancels the currently running job and replaces it with a new one.
+  concurrencyPolicy: Allow # Choose based on whether the job can run in parallel or if it's idempotent. 'Forbid' might be safer.
+
+  # Limits for retaining job history.
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 1
+
+  jobTemplate:
+    spec:
+      # Optional: deadline for job completion.
+      # activeDeadlineSeconds: 300 # e.g., 5 minutes
+      template: # Pod template for the Job
+        metadata:
+          labels:
+            app: contentful-sync-worker # Ensure these labels match any selectors (e.g., for monitoring)
+            tier: backend-jobs
+        spec:
+          restartPolicy: OnFailure # Restart policy for Pods created by the Job.
+          containers:
+            - name: contentful-sync # Descriptive name for the container
+              image: "YOUR_ECR_REPO_URI/workers:YOUR_TAG" # Replace with your actual ECR image URI and tag for the workers image
+              # Command to execute the Python function.
+              # This assumes 'content.handlers.synchronize_content' is a runnable module.
+              # Adjust if a specific script or different module path is needed.
+              # Ensure the PYTHONPATH is correctly set in the Docker image if modules are not found.
+              command: ["python", "-m", "content.handlers.synchronize_content"]
+              envFrom:
+                - configMapRef:
+                    name: api-config # General application configuration
+                - secretRef:
+                    name: api-secrets # Secrets like DB connection, etc.
+              env:
+                # Placeholder environment variables specific to this worker.
+                # These would typically come from 'self:custom.conf.SynchronizeContentfulContent.environment' in Serverless.
+                # Replace these with actual environment variable names and values or ConfigMap/Secret keys.
+                - name: CONTENTFUL_SPACE_ID
+                  value: "YOUR_CONTENTFUL_SPACE_ID" # Placeholder
+                - name: CONTENTFUL_ACCESS_TOKEN_SECRET_NAME # Assuming the token is stored in a K8s Secret
+                  value: "contentful-credentials" # Placeholder: Name of the K8s secret
+                - name: CONTENTFUL_ENVIRONMENT
+                  value: "master" # Placeholder: e.g., master, staging
+                # Example of how to reference a secret key for the access token:
+                # - name: CONTENTFUL_ACCESS_TOKEN
+                #   valueFrom:
+                #     secretKeyRef:
+                #       name: contentful-credentials # Name of the K8s Secret
+                #       key: accessToken # Key within the Secret
+              resources:
+                # Resource requests and limits based on Lambda configuration (Memory: 256Mi).
+                # Adjust CPU/Memory based on observed performance and needs.
+                requests:
+                  cpu: "128m" # 0.128 vCPU
+                  memory: "256Mi" # 256 Mebibytes
+                limits:
+                  cpu: "256m" # Allow bursting up to 0.256 vCPU
+                  memory: "512Mi" # Allow bursting up to 0.5 Gibibytes
+          # Optional: serviceAccountName if the job needs specific permissions to interact with Kubernetes API or cloud resources.
+          # serviceAccountName: your-service-account-name
+
+---
+# --- Job for ExecuteScheduledTask Worker ---
+# This Job is intended to be created on-demand by an external system or controller
+# to execute a specific task based on parameters.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  # The name of the Job should be unique for each execution, or use generateName.
+  # For example, when creating this Job via API: generateName: "execute-task-"
+  name: execute-scheduled-task-job # Placeholder: A more dynamic name might be used in practice
+  labels:
+    app: scheduled-task-executor
+    tier: backend-jobs
+spec:
+  template:
+    metadata:
+      labels:
+        app: scheduled-task-executor
+        tier: backend-jobs
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: task-executor
+          image: "YOUR_ECR_REPO_URI/workers:YOUR_TAG" # Replace with your ECR image URI and tag for workers
+          # Command to execute the Python function for task execution.
+          # Assumes 'scheduler.handlers.execute_task' is a runnable module.
+          command: ["python", "-m", "scheduler.handlers.execute_task"]
+          envFrom:
+            - configMapRef:
+                name: api-config # General application configuration
+            - secretRef:
+                name: api-secrets # Secrets like DB connection, etc.
+          env:
+            # Parameters for the task execution would typically be passed here as environment variables.
+            # These variables would be set dynamically when the Job is created.
+            # For example, from 'self:custom.conf.ExecuteScheduledTask.environment' in Serverless,
+            # which might include TASK_ID, PAYLOAD, etc.
+            - name: TASK_ID # Example parameter
+              value: "YOUR_TASK_ID_PLACEHOLDER" # Placeholder: This would be set at Job creation time
+            - name: TASK_PAYLOAD_JSON # Example parameter for a JSON payload
+              value: '{"key": "value", "placeholder": true}' # Placeholder: This would be set at Job creation time
+            # Add other environment variables as needed by scheduler.handlers.execute_task
+          resources:
+            # Resource requests and limits based on Lambda configuration (Memory: 128Mi).
+            # Adjust based on the typical resource consumption of tasks.
+            requests:
+              cpu: "128m" # 0.128 vCPU
+              memory: "128Mi" # 128 Mebibytes
+            limits:
+              cpu: "256m" # Allow bursting
+              memory: "256Mi" # Allow bursting
+  # Optional: Control the number of retries for failed Pods. Default is 6.
+  # backoffLimit: 4
+  # Optional: Specifies a deadline in seconds for the Job to complete.
+  # activeDeadlineSeconds: 600 # e.g., 10 minutes
+  # Optional: Automatically clean up finished Jobs. Requires a K8s feature gate.
+  # ttlSecondsAfterFinished: 3600 # e.g., clean up 1 hour after finishing
+  # Optional: Suspend the job initially if it needs to be triggered by an external event
+  # suspend: false

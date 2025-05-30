@@ -1,0 +1,41 @@
+# Kubernetes Manifest for Database Migrations Job
+
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: db-migration-job
+  labels:
+    app: db-migrator
+    tier: backend-jobs # Differentiates from long-running services
+spec:
+  template:
+    metadata:
+      labels:
+        app: db-migrator
+        tier: backend-jobs
+    spec:
+      containers:
+        - name: db-migrator
+          image: "YOUR_ECR_REPO_URI/backend:YOUR_TAG" # Replace with your actual ECR image URI and tag
+          # Chamber exec wrapper removed. Ensure secrets are available via envFrom or other K8s-native means.
+          # Ensure the script run_migrations.sh is executable and present in the image.
+          command: ["sh", "-c", "./scripts/runtime/run_migrations.sh"]
+          envFrom:
+            - configMapRef:
+                name: api-config # Assumes api-config ConfigMap is present in the same namespace
+            - secretRef:
+                name: api-secrets # Assumes api-secrets Secret is present in the same namespace
+          # CHAMBER_SERVICE_NAME environment variable is no longer needed.
+          resources:
+            # Placeholder values, based on CDK task definition (CPU: 256, Memory: 512MiB)
+            requests:
+              cpu: "256m"
+              memory: "512Mi"
+            limits:
+              # Allow some bursting, but jobs are typically short-lived.
+              cpu: "512m"
+              memory: "1024Mi"
+      restartPolicy: OnFailure # Retries the Job if the Pod fails, until successful or backoffLimit is reached.
+  # backoffLimit: 4 # Optional: Number of retries before considering the Job as failed. Default is 6.
+  # activeDeadlineSeconds: 300 # Optional: Specifies a deadline for the Job to complete.
+  # ttlSecondsAfterFinished: 100 # Optional: Cleans up finished Jobs automatically. Requires a K8s feature gate.

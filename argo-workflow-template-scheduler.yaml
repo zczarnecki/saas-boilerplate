@@ -1,0 +1,141 @@
+# Argo Workflows WorkflowTemplate for Scheduled Task Execution
+
+apiVersion: argoproj.io/v1alpha1
+kind: WorkflowTemplate
+metadata:
+  name: scheduled-task-workflow
+  # namespace: argo # Or your preferred namespace for Argo resources
+spec:
+  entrypoint: main # Defines the starting point of the workflow
+
+  arguments:
+    parameters:
+      - name: due_date_iso # ISO8601 timestamp string for when the task should be dispatched
+        description: "The ISO8601 timestamp when the task should be executed."
+      - name: entry_payload_json # JSON string representation of the "final processing event"
+        description: "The JSON payload of the event to be dispatched after the due date."
+
+  templates:
+    # Main template orchestrating the steps
+    - name: main
+      steps:
+        - - name: calculate-wait-duration
+            template: calculate-duration-script
+            arguments:
+              parameters:
+                - name: due_date_iso
+                  value: "{{workflow.parameters.due_date_iso}}"
+        - - name: wait-until-due
+            template: wait-step
+            arguments:
+              parameters:
+                - name: wait_duration_seconds
+                  value: "{{steps.calculate-wait-duration.outputs.parameters.duration_seconds}}"
+        - - name: dispatch-event
+            template: dispatch-step
+            arguments:
+              parameters:
+                - name: entry_payload_json
+                  value: "{{workflow.parameters.entry_payload_json}}"
+
+    # Template to calculate duration from now until due_date_iso
+    - name: calculate-duration-script
+      inputs:
+        parameters:
+          - name: due_date_iso
+      outputs:
+        parameters:
+          - name: duration_seconds
+            valueFrom:
+              path: /tmp/duration.txt
+      script:
+        image: python:3.9-slim # A small Python image
+        command: [python]
+        source: |
+          import datetime
+          import sys
+
+          due_date_iso = "{{inputs.parameters.due_date_iso}}"
+          
+          try:
+            # Attempt to parse with timezone offset
+            due_date = datetime.datetime.fromisoformat(due_date_iso)
+          except ValueError:
+            # If parsing fails, assume it might be missing timezone (e.g. 'Z' for UTC)
+            # and append 'Z' if it's not already there and matches common patterns.
+            # This is a basic heuristic; robust parsing might need more sophisticated logic.
+            if not due_date_iso.endswith('Z') and '+' not in due_date_iso and '-' not in due_date_iso[10:]:
+                 due_date_iso += 'Z' # Assume UTC if no tz info
+            try:
+                due_date = datetime.datetime.fromisoformat(due_date_iso.replace('Z', '+00:00'))
+            except Exception as e:
+                print(f"Error parsing due_date_iso '{due_date_iso}': {e}", file=sys.stderr)
+                sys.exit(1)
+
+          now_utc = datetime.datetime.now(datetime.timezone.utc)
+          
+          # Ensure due_date is timezone-aware (assuming UTC if not specified)
+          if due_date.tzinfo is None:
+            due_date = due_date.replace(tzinfo=datetime.timezone.utc)
+            
+          duration = due_date - now_utc
+          duration_seconds = max(0, int(duration.total_seconds())) # Ensure non-negative duration
+          
+          print(f"Due date: {due_date}, Now (UTC): {now_utc}, Calculated duration (seconds): {duration_seconds}")
+          
+          with open("/tmp/duration.txt", "w") as f:
+            f.write(str(duration_seconds))
+
+    # Template for the waiting step (using suspend)
+    - name: wait-step
+      inputs:
+        parameters:
+          - name: wait_duration_seconds
+      suspend:
+        # duration is a string like "1h", "5m", "30s".
+        # We need to convert seconds to this format or ensure the version of Argo supports plain seconds.
+        # For simplicity, we'll use the script to output seconds and rely on Argo's ability to parse it.
+        # If Argo requires a specific format (e.g., "60s"), the script would need to format it.
+        # Argo Workflows typically expects duration in a format like "10s", "5m", "1h".
+        # Let's assume it can handle a plain number of seconds. If not, the script needs adjustment.
+        # Update: Argo suspend duration can be specified in seconds directly.
+        duration: "{{inputs.parameters.wait_duration_seconds}}" # Duration in seconds
+
+    # Template for the dispatch step (container running a Python script)
+    - name: dispatch-step
+      inputs:
+        parameters:
+          - name: entry_payload_json
+      container:
+        image: "YOUR_ECR_REPO_URI/workers:YOUR_TAG" # Replace with your worker image (needs nats.py or redis-py)
+        command: [python, "/app/dispatch_event.py"] # Assuming dispatch_event.py is in /app in the image
+        args: ["{{inputs.parameters.entry_payload_json}}"]
+        env:
+          - name: NATS_URL
+            value: "nats://nats.nats-io.svc.cluster.local:4222" # Placeholder: Adjust if NATS is in a different namespace or has a different service name
+          - name: REDIS_URL
+            value: "redis://redis-master.message-brokers.svc.cluster.local:6379" # Placeholder
+          # Add other necessary environment variables, e.g., for NATS/Redis authentication if needed.
+          # These could come from ConfigMaps or Secrets.
+          # Example:
+          # - name: NATS_USER
+          #   valueFrom:
+          #     secretKeyRef:
+          #       name: nats-credentials
+          #       key: user
+          # - name: NATS_PASSWORD
+          #   valueFrom:
+          #     secretKeyRef:
+          #       name: nats-credentials
+          #       key: password
+        resources: # Placeholder resource requests/limits
+          requests:
+            memory: "128Mi"
+            cpu: "100m"
+          limits:
+            memory: "256Mi"
+            cpu: "200m"
+
+# Note: The dispatch_event.py script needs to be created and included in the 'workers' Docker image.
+# Its content would be based on the refactored `scheduler.services.send_event` logic
+# (parse JSON, connect to NATS/Redis, publish the inner 'Detail').

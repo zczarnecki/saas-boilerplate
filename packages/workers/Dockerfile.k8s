@@ -1,0 +1,58 @@
+# Dockerfile for Python-based Serverless Workers (K8s version)
+
+# 1. Use a Python 3.11 slim base image
+FROM python:3.11-slim
+
+# Set environment variables to prevent Python from writing .pyc files
+ENV PYTHONDONTWRITEBYTECODE 1
+ENV PYTHONUNBUFFERED 1
+
+# Install PDM (Python Dependency Manager)
+RUN pip install --no-cache-dir pdm
+
+# Set the working directory in the container
+WORKDIR /app
+
+# 2. Copy PDM project files
+# Assuming the Docker build context is the root of the monorepo.
+COPY packages/workers/pyproject.toml packages/workers/pdm.lock /app/packages/workers/
+
+# Change working directory to where PDM files are, to run pdm sync
+WORKDIR /app/packages/workers
+
+# Install production dependencies using PDM
+# Using --prod flag to skip development dependencies.
+# Using --no-editable to install packages normally, not in editable mode.
+RUN pdm sync --prod --no-editable
+
+# 4. Copy the relevant application code from packages/workers
+# Copy directories and files needed by the workers.
+# Adjust these COPY commands based on the actual structure and needs of your workers.
+# Common utilities
+COPY packages/workers/common /app/packages/workers/common
+# Scheduler related code (for ScheduleTask, ExecuteScheduledTask)
+COPY packages/workers/scheduler /app/packages/workers/scheduler
+# Content related code (for SynchronizeContentfulContent)
+COPY packages/workers/content /app/packages/workers/content
+# Data Access Object layer
+COPY packages/workers/dao /app/packages/workers/dao
+# Settings
+COPY packages/workers/settings /app/packages/workers/settings
+# Utils
+COPY packages/workers/utils /app/packages/workers/utils
+# Any other specific directories or files needed by workers
+# e.g., COPY packages/workers/specific_worker_module /app/packages/workers/specific_worker_module
+
+# Scripts that might be called by K8s Jobs/CronJobs (if they are inside packages/workers)
+# COPY packages/workers/scripts /app/packages/workers/scripts
+# Note: If scripts are generic and reside outside packages/workers, they'd need to be copied from elsewhere.
+
+# Ensure entrypoint scripts or handler scripts are executable if needed
+# RUN chmod +x /app/packages/workers/path/to/your/script.sh
+
+# 5. Working directory is already /app/packages/workers
+
+# 6. Placeholder CMD
+# This image is intended to be used with specific commands/scripts for each worker type (Job/CronJob).
+# A default CMD is not strictly necessary but can be useful for debugging.
+CMD ["bash"]

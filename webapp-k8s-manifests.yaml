@@ -1,0 +1,67 @@
+# Kubernetes Manifests for WebApp Service
+
+# --- Deployment for the WebApp ---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: webapp-deployment
+  labels:
+    app: webapp # Label for the Deployment itself
+spec:
+  replicas: 2 # Start with 2 replicas for a stateless frontend
+  selector:
+    matchLabels:
+      app: webapp # Selector to find Pods managed by this Deployment
+  template:
+    metadata:
+      labels:
+        app: webapp # Labels applied to the Pods
+    spec:
+      containers:
+        - name: webapp
+          image: "YOUR_ECR_REPO_URI/webapp:YOUR_TAG" # Replace with your actual ECR image URI and tag for the webapp
+          ports:
+            - containerPort: 80 # Nginx in the webapp Docker image listens on port 80
+              name: http # Name for the port
+          resources:
+            # These are placeholder values suitable for a static file server.
+            # Adjust based on actual usage and monitoring.
+            requests:
+              cpu: "100m" # 0.1 vCPU
+              memory: "128Mi" # 128 Mebibytes of RAM
+            limits:
+              cpu: "200m" # Allow bursting up to 0.2 vCPU
+              memory: "256Mi" # Allow bursting up to 256 Mebibytes of RAM
+          # readinessProbe and livenessProbe can be added for better health checking
+          # For a static Nginx server, a simple HTTP GET probe on the root path is usually sufficient.
+          # readinessProbe:
+          #   httpGet:
+          #     path: /
+          #     port: http
+          #   initialDelaySeconds: 5
+          #   periodSeconds: 10
+          # livenessProbe:
+          #   httpGet:
+          #     path: /
+          #     port: http
+          #   initialDelaySeconds: 15
+          #   periodSeconds: 20
+
+---
+# --- Service to Expose the WebApp Internally ---
+apiVersion: v1
+kind: Service
+metadata:
+  name: webapp-service
+  labels:
+    app: webapp # Label for the Service itself
+spec:
+  type: ClusterIP # Exposes the service on a cluster-internal IP.
+                 # An Ingress controller will be used for external access.
+  selector:
+    app: webapp # Must match the labels of the Pods in the webapp-deployment
+  ports:
+    - protocol: TCP
+      port: 80 # Port the service will be available on within the cluster
+      targetPort: http # Port on the Pods (references the named port 'http' in the container)
+      name: http # Name for the service port

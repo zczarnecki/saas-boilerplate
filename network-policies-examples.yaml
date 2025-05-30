@@ -1,0 +1,308 @@
+# Example Kubernetes Network Policies
+
+# These examples illustrate how to control traffic between pods in different namespaces
+# and to/from external sources like an Ingress controller.
+# Assumptions:
+# - Application Namespace: app-ns
+# - PostgreSQL Namespace: datastore-ns
+# - Redis Namespace: message-brokers-ns
+# - MinIO Namespace: object-storage-ns
+# - Ingress Controller Namespace (example): ingress-nginx
+
+# --- 1. Default Deny Policies (Illustrative per Namespace) ---
+
+# Default deny all ingress traffic for 'app-ns'
+# Apply this to establish a baseline: only explicitly allowed traffic will be permitted.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress-app-ns
+  namespace: app-ns
+spec:
+  podSelector: {} # Selects all pods in the namespace
+  policyTypes:
+    - Ingress
+  # No ingress rules means all ingress traffic is denied by default.
+
+---
+# Default deny all ingress traffic for 'datastore-ns'
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress-datastore-ns
+  namespace: datastore-ns
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+
+---
+# Default deny all ingress traffic for 'message-brokers-ns'
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress-message-brokers-ns
+  namespace: message-brokers-ns
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+
+---
+# Default deny all ingress traffic for 'object-storage-ns'
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress-object-storage-ns
+  namespace: object-storage-ns
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+
+---
+# --- 2. Allow API/Celery/Migrations to access PostgreSQL ---
+# This policy applies to PostgreSQL pods in 'datastore-ns'.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-app-to-postgresql
+  namespace: datastore-ns # Policy in the namespace of the service being protected
+spec:
+  podSelector:
+    matchLabels:
+      app: postgresql # Assuming PostgreSQL pods have this label
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: app-ns # Allows from any pod in 'app-ns'
+          podSelector:
+            matchLabels:
+              # Allows traffic from pods with any of these labels in 'app-ns'
+              # Note: This is an OR condition if multiple labels are on the same pod.
+              # For distinct pod types, use separate entries in the 'from' array or ensure distinct labels.
+              # For simplicity, this example assumes a pod might have one of these 'app' labels.
+              # A more precise approach for distinct apps:
+              # app: backend-api
+              # OR
+              # app: celery-worker
+              # OR
+              # app: db-migrator
+              # This can be achieved by having separate 'podSelector' entries if needed,
+              # or by ensuring the source pods have a common label if that's the design.
+              # For this example, we assume a simple label like 'role: backend-component' might be better,
+              # or list individual app labels if they are mutually exclusive on source pods.
+              # For now, using distinct app labels as requested.
+              # Consider if a single pod can have multiple 'app' labels; if so, this works.
+              # If not, multiple 'from' rules might be needed for true OR between different pod types.
+              # This will allow if a pod has 'app: backend-api' OR 'app: celery-worker' etc.
+              # To be precise for distinct apps, you might need separate `from` rules or a common label.
+              # Let's assume for this example we're selecting distinct pods.
+              # The selector below will match pods that have ANY of these labels.
+              # If a pod has app=backend-api, it's allowed. If another pod has app=celery-worker, it's allowed.
+              # This is effectively an OR if these labels are on different pods.
+              # This is a common pattern but can be confusing.
+              # A more explicit OR for different pod types would be multiple rules in the 'from' array.
+              # Example for explicit OR between different pod types:
+              # from:
+              #   - namespaceSelector: ...
+              #     podSelector:
+              #       matchLabels: { app: backend-api }
+              #   - namespaceSelector: ...
+              #     podSelector:
+              #       matchLabels: { app: celery-worker }
+              #   - namespaceSelector: ...
+              #     podSelector:
+              #       matchLabels: { app: db-migrator }
+              # For simplicity, the current model is often used.
+              # Let's refine to be more explicit as per best practice for clarity:
+              # This policy will allow traffic from pods in 'app-ns' that have EITHER 'app: backend-api' OR 'app: celery-worker' OR 'app: db-migrator'.
+              # This is not how matchLabels works. matchLabels is an AND.
+              # To achieve OR for different source pod types, we need separate items in the 'from' array.
+              app: backend-api # This rule will be part of an OR with the ones below
+      ports:
+        - protocol: TCP
+          port: 5432
+    - from: # Second rule for celery worker
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: app-ns
+          podSelector:
+            matchLabels:
+              app: celery-worker
+      ports:
+        - protocol: TCP
+          port: 5432
+    - from: # Third rule for db-migrator
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: app-ns
+          podSelector:
+            matchLabels:
+              app: db-migrator
+      ports:
+        - protocol: TCP
+          port: 5432
+
+---
+# --- 3. Allow API/Celery to access Redis ---
+# This policy applies to Redis pods in 'message-brokers-ns'.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-app-to-redis
+  namespace: message-brokers-ns
+spec:
+  podSelector:
+    matchLabels:
+      app: redis # Assuming Redis pods have this label
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: app-ns
+          podSelector:
+            matchLabels:
+              app: backend-api
+      ports:
+        - protocol: TCP
+          port: 6379
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: app-ns
+          podSelector:
+            matchLabels:
+              app: celery-worker
+      ports:
+        - protocol: TCP
+          port: 6379
+
+---
+# --- 4. Allow API/WebApp/Workers to access MinIO ---
+# This policy applies to MinIO pods in 'object-storage-ns'.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-app-to-minio
+  namespace: object-storage-ns
+spec:
+  podSelector:
+    matchLabels:
+      app: minio # Assuming MinIO pods have this label
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: app-ns
+          podSelector:
+            matchLabels:
+              app: backend-api
+      ports:
+        - protocol: TCP
+          port: 9000 # Default MinIO API/S3 port
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: app-ns
+          podSelector:
+            matchLabels:
+              app: webapp
+      ports:
+        - protocol: TCP
+          port: 9000
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: app-ns
+          podSelector:
+            matchLabels:
+              app: contentful-sync-worker # Example worker label
+      ports:
+        - protocol: TCP
+          port: 9000
+    # Add other worker types as needed, e.g.:
+    # - from:
+    #   - namespaceSelector:
+    #       matchLabels:
+    #         kubernetes.io/metadata.name: app-ns
+    #     podSelector:
+    #       matchLabels:
+    #         app: scheduled-task-executor
+    #   ports:
+    #     - protocol: TCP
+    #       port: 9000
+
+---
+# --- 5. Allow Ingress Controller traffic to WebApp and API ---
+
+# Allow traffic from Ingress Controller to WebApp pods in 'app-ns'
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-ingress-to-webapp
+  namespace: app-ns
+spec:
+  podSelector:
+    matchLabels:
+      app: webapp # Selects WebApp pods
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              # This label should match the namespace where your Ingress controller runs.
+              # For example, for Nginx Ingress installed via Helm, it might be 'ingress-nginx'.
+              # Adjust 'kubernetes.io/metadata.name' or use a custom label for the ingress namespace.
+              kubernetes.io/metadata.name: ingress-nginx # Example: Nginx Ingress controller namespace
+          # Optionally, add a podSelector if you want to be more specific about
+          # which pods in the Ingress controller namespace can send traffic.
+          # podSelector:
+          #   matchLabels:
+          #     app.kubernetes.io/name: ingress-nginx # Example label for Nginx Ingress controller pods
+      ports:
+        - protocol: TCP
+          port: 80 # Port the WebApp container listens on
+
+---
+# Allow traffic from Ingress Controller to API pods in 'app-ns'
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-ingress-to-api
+  namespace: app-ns
+spec:
+  podSelector:
+    matchLabels:
+      app: backend-api # Selects Backend API pods
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ingress-nginx # Example: Nginx Ingress controller namespace
+          # podSelector:
+          #   matchLabels:
+          #     app.kubernetes.io/name: ingress-nginx # Example label for Nginx Ingress controller pods
+      ports:
+        - protocol: TCP
+          port: 80 # Port the API container listens on
+---
+# Note on Egress Policies:
+# For a truly zero-trust environment, you would also define egress policies for each application component,
+# specifying exactly what outbound traffic is allowed (e.g., to DNS, to specific internal services, or to the internet).
+# The "Default Deny" policies above only cover Ingress. To deny all Egress by default, you'd add:
+# policyTypes:
+#  - Ingress
+#  - Egress
+# And then explicitly allow required egress traffic.
+# This is typically done after basic ingress rules are established and application connectivity is confirmed.

@@ -1,0 +1,211 @@
+# Kubernetes Manifests for Backend API Service
+
+# --- ConfigMap for API Environment Variables ---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: api-config
+  labels:
+    app: backend-api
+data:
+  # Values based on getBackendEnvironment function
+  # For CloudFormation imports, use placeholders to be configured per environment.
+  # Database Configuration (Self-hosted PostgreSQL)
+  DB_PROXY_ENDPOINT: "postgresql-primary.datastore.svc.cluster.local" # Placeholder: K8s service DNS for PostgreSQL
+  # Redis Configuration (Self-hosted Redis)
+  REDIS_CONNECTION: "redis://redis-master.message-brokers.svc.cluster.local:6379" # Placeholder: K8s service DNS for Redis
+  # Object Storage (MinIO) Configuration
+  MINIO_BUCKET_NAME_MAIN: "your-main-app-bucket" # Placeholder for MinIO main bucket
+  MINIO_BUCKET_NAME_EXPORTS: "your-exports-bucket" # Placeholder for MinIO exports bucket
+  MINIO_ENDPOINT_URL: "http://minio.object-storage.svc.cluster.local:9000" # Placeholder: K8s service DNS for MinIO
+  # Django and Application Settings
+  DJANGO_SETTINGS_MODULE: "backend.settings.production"
+  DJANGO_ALLOWED_HOSTS: "api.yourdomain.com,admin.yourdomain.com" # Placeholder, adjust to your actual domain(s)
+  CSRF_TRUSTED_ORIGINS: "https://admin.yourdomain.com" # Placeholder, adjust to your actual admin domain
+  SENTRY_ENVIRONMENT: "production" # Or "staging", "development" as appropriate
+  SENTRY_DSN: "YOUR_SENTRY_DSN" # Placeholder for Sentry DSN
+  SENTRY_TRACES_SAMPLE_RATE: "0.1" # Example value
+  AWS_REGION: "us-east-1" # Retain if other AWS services are used, otherwise can be removed if not needed.
+  # DEFAULT_FILE_STORAGE and STATICFILES_STORAGE will likely need to change
+  # from 'storages.backends.s3boto3.S3Boto3Storage' to a MinIO compatible Django storage backend.
+  # For example, 'django_minio_storage.storage.MinioMediaStorage' or similar.
+  # This change is out of scope for this ConfigMap modification but is a necessary code change.
+  DEFAULT_FILE_STORAGE: "storages.backends.s3boto3.S3Boto3Storage" # Placeholder: Review and change to MinIO-compatible storage
+  STATICFILES_STORAGE: "storages.backends.s3boto3.S3StaticStorage" # Placeholder: Review and change to MinIO-compatible storage
+  MEDIA_FILES_BUCKET: "your-main-app-bucket" # Updated to use the MinIO main bucket placeholder
+  DJANGO_LOG_LEVEL: "INFO"
+  # Celery Configuration (using self-hosted Redis)
+  CELERY_BROKER_URL: "redis://redis-master.message-brokers.svc.cluster.local:6379" # Updated to use self-hosted Redis
+  CELERY_RESULT_BACKEND: "redis://redis-master.message-brokers.svc.cluster.local:6379" # Updated to use self-hosted Redis
+  # Worker Event Bus (Self-hosted/Internal)
+  WORKERS_EVENT_BUS_NAME: "INTERNAL_EVENT_BUS_TOPIC_OR_URL" # Placeholder for internal eventing
+  # CHAMBER_SERVICE_NAME and CHAMBER_KMS_KEY_ALIAS are omitted as per instructions
+
+---
+# --- Secret for API Sensitive Data ---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: api-secrets
+  labels:
+    app: backend-api
+type: Opaque
+data:
+  # These are placeholder values.
+  # Ideally, these secrets should be managed by an ExternalSecrets operator
+  # syncing from a secure backend like AWS Secrets Manager.
+  DB_CONNECTION: "b3BhcXVlLXBsYWNlaG9sZGVyLWRiLWNvbm5lY3Rpb24=" # "opaque-placeholder-db-connection" base64 encoded
+  # AWS_CLOUDFRONT_KEY removed as it's not relevant for MinIO setup without CloudFront.
+  # If MinIO needs specific access keys, they should be added here, e.g., MINIO_ACCESS_KEY, MINIO_SECRET_KEY.
+  # These would typically be managed via an ExternalSecrets operator.
+  MINIO_ROOT_USER: "bWluaW9hZG1pbg==" # "minioadmin" base64 encoded - Placeholder for MinIO admin user, ideally from ExternalSecrets
+  MINIO_ROOT_PASSWORD: "bWluaW9hZG1pbg==" # "minioadmin" base64 encoded - Placeholder for MinIO admin password, ideally from ExternalSecrets
+
+---
+# --- Deployment for the Backend API ---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api-deployment
+  labels:
+    app: backend-api
+spec:
+  replicas: 1 # Start with 1, consider HorizontalPodAutoscaler based on metrics
+  selector:
+    matchLabels:
+      app: backend-api
+  template:
+    metadata:
+      labels:
+        app: backend-api
+    spec:
+      containers:
+        - name: backend
+          image: "YOUR_ECR_REPO_URI/backend:YOUR_TAG" # Replace with your actual ECR image URI and tag
+          ports:
+            - containerPort: 80
+          command: ["sh", "-c", "./scripts/runtime/run.sh"] # Original command, ensure script is present and executable
+          envFrom:
+            - configMapRef:
+                name: api-config
+            - secretRef:
+                name: api-secrets
+          resources:
+            # These are placeholder values. Tune them based on actual application performance and load testing.
+            # Original Fargate task had CPU 512 and Memory 1024MiB for API + X-Ray.
+            requests:
+              cpu: "256m"
+              memory: "512Mi"
+            limits:
+              cpu: "512m" # Allow bursting up to 0.5 vCPU
+              memory: "1024Mi" # Allow bursting up to 1GB
+        - name: xray-daemon
+          image: "amazon/aws-xray-daemon:latest" # Use the latest or a specific version
+          ports:
+            - containerPort: 2000 # Default X-Ray UDP port
+              protocol: UDP
+          resources:
+            # These are placeholder values. X-Ray daemon is generally lightweight.
+            requests:
+              cpu: "128m" # Start with a small amount
+              memory: "256Mi"
+            limits:
+              cpu: "256m"
+              memory: "512Mi"
+      # Consider adding readinessProbe and livenessProbe for the backend container
+
+---
+# --- Service to Expose the Backend API Internally ---
+apiVersion: v1
+kind: Service
+metadata:
+  name: api-service
+  labels:
+    app: backend-api
+spec:
+  type: ClusterIP # Exposes the service on a cluster-internal IP. Use LoadBalancer for external exposure.
+  selector:
+    app: backend-api # Must match the labels of the Pods in the Deployment
+  ports:
+    - protocol: TCP
+      port: 80 # Port the service will be available on within the cluster
+      targetPort: 80 # Port on the Pods (containerPort of the backend container)
+      name: http
+
+---
+# --- Ingress for Exposing the Backend API ---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: api-ingress
+  labels:
+    app: backend-api
+  annotations:
+    # These are placeholder annotations. The actual annotations will depend on your Ingress controller.
+    # For example, if using NGINX Ingress Controller:
+    # kubernetes.io/ingress.class: "nginx"
+    # nginx.ingress.kubernetes.io/rewrite-target: /
+    #
+    # If using AWS Load Balancer Controller:
+    # kubernetes.io/ingress.class: "alb"
+    # alb.ingress.kubernetes.io/scheme: internet-facing
+    # alb.ingress.kubernetes.io/target-type: ip
+    #
+    # For SSL/TLS with cert-manager:
+    # cert-manager.io/cluster-issuer: "letsencrypt-prod" # Assumes you have a ClusterIssuer named letsencrypt-prod
+    # Or for a specific issuer:
+    # cert-manager.io/issuer: "my-specific-issuer"
+    #
+    # You'll need to replace these with the appropriate annotations for your setup.
+    kubernetes.io/ingress.class: "your-ingress-class" # Placeholder: Replace with your Ingress controller class (e.g., nginx, alb)
+    cert-manager.io/cluster-issuer: "letsencrypt-prod" # Placeholder: If using cert-manager, replace with your ClusterIssuer name
+spec:
+  ingressClassName: "your-ingress-class" # Placeholder: Replace with your IngressClass resource name
+  tls:
+    - hosts:
+        - "api.yourdomain.com" # Placeholder: Replace with your actual API domain
+        - "admin.yourdomain.com" # Placeholder: Replace with your actual admin domain
+        - "webapp.yourdomain.com" # Placeholder: Replace with your actual WebApp domain
+        - "www.yourdomain.com" # Placeholder: Replace with your actual www domain (often for WebApp)
+      secretName: "api-tls-secret" # Placeholder: Name of the K8s Secret that holds the TLS certificate for all listed hosts.
+  rules:
+    - host: "api.yourdomain.com" # Placeholder: Replace with your actual API domain
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: api-service
+                port:
+                  number: 80
+    - host: "webapp.yourdomain.com" # Placeholder: Replace with your actual WebApp domain
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: webapp-service # Service name for the WebApp
+                port:
+                  name: http # Named port 'http' from webapp-service (targets port 80 on webapp pods)
+    - host: "www.yourdomain.com" # Placeholder: Replace with your actual www domain
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: webapp-service # Service name for the WebApp
+                port:
+                  name: http # Named port 'http' from webapp-service (targets port 80 on webapp pods)
+    - host: "admin.yourdomain.com" # Placeholder: Replace with your actual admin domain
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: api-service
+                port:
+                  number: 80

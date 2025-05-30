@@ -1,0 +1,193 @@
+# Kubernetes Manifests for Celery Services (Workers, Beat, Flower)
+
+# --- Deployment for Default Celery Workers ---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: celery-worker-deployment
+  labels:
+    app: celery-worker
+    tier: backend
+spec:
+  replicas: 1 # Placeholder: Adjust based on workload. CDK used desiredCount: 1 (FARGATE_SPOT)
+  selector:
+    matchLabels:
+      app: celery-worker
+      tier: backend
+  template:
+    metadata:
+      labels:
+        app: celery-worker
+        tier: backend
+    spec:
+      containers:
+        - name: celery-worker
+          image: "YOUR_ECR_REPO_URI/backend:YOUR_TAG" # Replace with your actual ECR image URI and tag
+          # Chamber exec wrapper removed. Ensure secrets are available via envFrom or other K8s-native means.
+          command: ["sh", "-c", "./scripts/runtime/run_celery_worker_default.sh"]
+          envFrom:
+            - configMapRef:
+                name: api-config # Assumes api-config ConfigMap is present in the same namespace
+            - secretRef:
+                name: api-secrets # Assumes api-secrets Secret is present in the same namespace
+          # CHAMBER_SERVICE_NAME environment variable is no longer needed.
+          resources:
+            # Placeholder values, matching CDK (CPU: 256, Memory: 512MiB)
+            requests:
+              cpu: "256m"
+              memory: "512Mi"
+            limits:
+              cpu: "512m" # Allow some bursting
+              memory: "1024Mi"
+
+---
+# --- StatefulSet for Celery Beat ---
+# Using StatefulSet to ensure only one instance of Celery Beat runs.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: celery-beat-statefulset
+  labels:
+    app: celery-beat
+    tier: backend
+spec:
+  serviceName: "celery-beat" # Headless service for the StatefulSet
+  replicas: 1
+  selector:
+    matchLabels:
+      app: celery-beat
+      tier: backend
+  template:
+    metadata:
+      labels:
+        app: celery-beat
+        tier: backend
+    spec:
+      containers:
+        - name: celery-beat
+          image: "YOUR_ECR_REPO_URI/backend:YOUR_TAG" # Replace with your actual ECR image URI and tag
+          # Chamber exec wrapper removed. Ensure secrets are available via envFrom or other K8s-native means.
+          command: ["sh", "-c", "./scripts/runtime/run_celery_beat.sh"]
+          envFrom:
+            - configMapRef:
+                name: api-config # Assumes api-config ConfigMap is present in the same namespace
+            - secretRef:
+                name: api-secrets # Assumes api-secrets Secret is present in the same namespace
+          # CHAMBER_SERVICE_NAME environment variable is no longer needed.
+          resources:
+            # Placeholder values, matching CDK (CPU: 256, Memory: 512MiB)
+            requests:
+              cpu: "256m"
+              memory: "512Mi"
+            limits:
+              cpu: "512m"
+              memory: "1024Mi"
+      # Consider adding a PersistentVolumeClaim if Celery Beat requires persistent storage for its schedule database (e.g., celerybeat-schedule)
+      # volumeClaimTemplates:
+      #   - metadata:
+      #       name: celerybeat-schedule
+      #     spec:
+      #       accessModes: [ "ReadWriteOnce" ]
+      #       resources:
+      #         requests:
+      #           storage: 1Gi # Adjust size as needed
+
+---
+# --- Deployment for Flower (Celery Monitoring Tool) ---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: flower-deployment
+  labels:
+    app: flower
+    tier: backend
+spec:
+  replicas: 1 # Placeholder: CDK used desiredCount: 1 (FARGATE_SPOT)
+  selector:
+    matchLabels:
+      app: flower
+      tier: backend
+  template:
+    metadata:
+      labels:
+        app: flower
+        tier: backend
+    spec:
+      containers:
+        - name: flower
+          image: "YOUR_ECR_REPO_URI/backend:YOUR_TAG" # Replace with your actual ECR image URI and tag
+          # Chamber exec wrapper removed. Ensure secrets are available via envFrom or other K8s-native means.
+          command: ["sh", "-c", "./scripts/runtime/run_celery_flower.sh"]
+          ports:
+            - containerPort: 5555 # Default Flower port
+              name: flower-http
+          envFrom:
+            - configMapRef:
+                name: api-config # Assumes api-config ConfigMap is present in the same namespace
+            - secretRef:
+                name: api-secrets # Assumes api-secrets Secret is present in the same namespace
+          # CHAMBER_SERVICE_NAME environment variable is no longer needed.
+          resources:
+            # Placeholder values, matching CDK (CPU: 256, Memory: 512MiB)
+            requests:
+              cpu: "256m"
+              memory: "512Mi"
+            limits:
+              cpu: "512m"
+              memory: "1024Mi"
+          # readinessProbe and livenessProbe could be added here if Flower has health check endpoints
+
+---
+# --- Service for Flower ---
+apiVersion: v1
+kind: Service
+metadata:
+  name: flower-service
+  labels:
+    app: flower
+    tier: backend
+spec:
+  type: ClusterIP # Expose Flower internally first
+  selector:
+    app: flower # Must match labels of Flower Deployment Pods
+    tier: backend
+  ports:
+    - protocol: TCP
+      port: 80 # Port the service will be available on (e.g., for Ingress)
+      targetPort: flower-http # Named port from Flower container (5555)
+      name: http
+
+---
+# --- Ingress for Flower ---
+# This assumes external access to Flower is desired, similar to the original ALB setup.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: flower-ingress
+  labels:
+    app: flower
+    tier: backend
+  annotations:
+    # These are placeholder annotations. The actual annotations will depend on your Ingress controller.
+    # kubernetes.io/ingress.class: "your-ingress-class" # e.g., nginx, alb
+    # cert-manager.io/cluster-issuer: "letsencrypt-prod" # If using cert-manager for SSL
+    # Replace with appropriate annotations for your setup.
+    kubernetes.io/ingress.class: "your-ingress-class" # Placeholder: Replace with your Ingress controller class
+    cert-manager.io/cluster-issuer: "letsencrypt-prod" # Placeholder: If using cert-manager
+spec:
+  ingressClassName: "your-ingress-class" # Placeholder: Replace with your IngressClass resource name
+  tls:
+    - hosts:
+        - "flower.yourdomain.com" # Placeholder: Replace with your actual Flower domain
+      secretName: "flower-tls-secret" # Placeholder: K8s Secret for TLS certificate (cert-manager can create this)
+  rules:
+    - host: "flower.yourdomain.com" # Placeholder: Replace with your actual Flower domain
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: flower-service
+                port:
+                  name: http # Refers to the port named 'http' in flower-service (port 80)
